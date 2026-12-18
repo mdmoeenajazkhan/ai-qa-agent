@@ -26,6 +26,7 @@ New decisions get the next number; superseded ADRs are marked, not deleted.
 | [0019](0019-multi-select-sources-profile.md) | Multi-select sources, single case action row, user profile | Accepted |
 | [0020](0020-toggle-wiring-persistence.md) | Feature toggles wired to UI visibility and persisted | Accepted |
 | [0021](0021-drafts-editing-enhance-integration-settings.md) | Unsaved-changes guard, case editing, enhance/append, integration settings UI | Accepted |
+| [0022](0022-analytics-retention.md) | Limit Playwright analytics history per project | Proposed |
 
 ## Template
 

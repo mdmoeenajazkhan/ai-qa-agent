@@ -1,6 +1,7 @@
 """Flaky-test analytics: ingest, scoring, clusters, trends, toggle."""
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -108,3 +109,79 @@ def test_flaky_analysis_skill_and_hints():
     assert result.artefacts["flaky_tests"]
     plan = QAAgent().plan("Show flaky analytics and quarantine candidates")
     assert "flaky_analysis" in plan
+
+
+def test_retention_keeps_complete_runs_per_project(monkeypatch):
+    monkeypatch.setenv("QA_AGENT_ANALYTICS_MAX_RUNS", "2")
+    monkeypatch.setattr(analytics.storage, "_now", lambda: "2026-12-18T12:00:00+00:00")
+    mixed = json.loads(json.dumps(SAMPLE))
+    mixed["suites"][0]["specs"][0]["tests"].append({
+        "projectName": "webkit", "results": [{"status": "passed"}],
+    })
+    analytics.ingest(mixed, "old")
+    ingest_sample("repeat")
+    ingest_sample("repeat")
+
+    labels = {item["run_label"]: item for item in analytics.trends()["by_run_label"]}
+    assert labels["old"]["total"] == 1  # WebKit still has just one run.
+    assert labels["repeat"]["total"] == 8
+    assert analytics.trends()["by_day"][0]["total"] == 9
+    assert analytics.summary()["total_results"] == 9
+    assert sum(c["count"] for c in analytics.failures()["clusters"]) == 4
+
+
+def test_pruned_failures_no_longer_affect_flakiness(monkeypatch):
+    monkeypatch.setenv("QA_AGENT_ANALYTICS_MAX_RUNS", "2")
+    for status in ("failed", "passed", "passed"):
+        test = {"results": [{"status": status}]}
+        spec = {"title": "login", "tests": [test]}
+        analytics.ingest({"suites": [{"specs": [spec]}]})
+
+    assert analytics.summary()["total_results"] == 2
+    assert analytics.summary()["pass_rate"] == 100
+    assert analytics.flaky()["tests"] == []
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "invalid"])
+def test_invalid_limit_preserves_history_with_default(monkeypatch, value):
+    monkeypatch.setenv("QA_AGENT_ANALYTICS_MAX_RUNS", value)
+    ingest_sample()
+    ingest_sample()
+    assert analytics.summary()["total_results"] == 8
+
+
+def test_disabled_ingest_does_not_prune_history(monkeypatch):
+    ingest_sample("first")
+    ingest_sample("second")
+    monkeypatch.setenv("QA_AGENT_ANALYTICS_MAX_RUNS", "1")
+    set_runtime_override("analytics", False)
+    assert client.post("/api/analytics/ingest", json={"report": SAMPLE}).status_code == 403
+    assert analytics.summary()["total_results"] == 8
+
+
+def test_existing_database_groups_legacy_rows_and_migrates_once(monkeypatch):
+    monkeypatch.setenv("QA_AGENT_ANALYTICS_MAX_RUNS", "2")
+    with analytics.storage._connect() as db:
+        db.executescript(analytics._SCHEMA)
+        db.executemany(
+            "INSERT INTO test_results (test_id, title, project, status, run_label, ingested_at)"
+            " VALUES ('login', 'login', 'chromium', 'passed', ?, '2026-01-01T00:00:00+00:00')",
+            [("old",), ("keep",), ("keep",)],
+        )
+    ingest_sample("new")
+    assert [(r["run_label"], r["total"]) for r in analytics.trends()["by_run_label"]] == [
+        ("keep", 2), ("new", 4)]
+    ingest_sample("new")
+    assert analytics.summary()["total_results"] == 8
+
+
+def test_prune_failure_rolls_back_insert(monkeypatch):
+    monkeypatch.setenv("QA_AGENT_ANALYTICS_MAX_RUNS", "1")
+    ingest_sample("original")
+    with analytics.storage._connect() as db:
+        db.execute("CREATE TRIGGER reject_prune BEFORE DELETE ON test_results "
+                   "BEGIN SELECT RAISE(ABORT, 'prune failed'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="prune failed"):
+        analytics.ingest(SAMPLE, "replacement")
+    labels = analytics.trends()["by_run_label"]
+    assert [item["run_label"] for item in labels] == ["original"]

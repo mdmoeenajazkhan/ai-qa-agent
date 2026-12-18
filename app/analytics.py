@@ -10,7 +10,10 @@ failure-analysis classification, so clusters line up with the
 
 from __future__ import annotations
 
+import os
+import sqlite3
 from collections import defaultdict
+from uuid import uuid4
 
 from . import storage
 from .agent.skills import _classify_failure
@@ -112,19 +115,50 @@ def parse_report(report: dict) -> list[dict]:
     return rows
 
 
+def _run_limit() -> int:
+    try:
+        limit = int(os.getenv("QA_AGENT_ANALYTICS_MAX_RUNS", "100"))
+    except ValueError:
+        return 100
+    return limit if 0 < limit <= 2**63 - 1 else 100
+
+
+def _ensure_run_ids(connection: sqlite3.Connection) -> None:
+    """Upgrade older databases while holding the ingest write lock."""
+    columns = connection.execute("PRAGMA table_info(test_results)")
+    if not any(column["name"] == "run_id" for column in columns):
+        connection.execute("ALTER TABLE test_results ADD COLUMN run_id TEXT")
+        # Before run IDs, only the timestamp and label identified a report.
+        connection.execute(
+            "UPDATE test_results SET run_id = ingested_at || ':' || run_label")
+        connection.execute(
+            "CREATE INDEX idx_results_project_run ON test_results(project, run_id)")
+
+
 def ingest(report: dict, run_label: str = "") -> dict:
     rows = parse_report(report)
     ingested_at = storage._now()
     with storage._connect() as connection:
         connection.executescript(_SCHEMA)
+        connection.execute("BEGIN IMMEDIATE")
+        _ensure_run_ids(connection)
+        run_id = uuid4().hex
         connection.executemany(
             "INSERT INTO test_results (test_id, title, file, project, status,"
             " duration_ms, retries, error_category, error_message, run_label,"
-            " ingested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " ingested_at, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(row["test_id"], row["title"], row["file"], row["project"],
               row["status"], row["duration_ms"], row["retries"],
               row["error_category"], row["error_message"],
-              run_label.strip(), ingested_at) for row in rows],
+              run_label.strip(), ingested_at, run_id) for row in rows],
+        )
+        # Row IDs preserve insertion order even for same-second uploads.
+        limit = _run_limit()
+        connection.executemany(
+            "DELETE FROM test_results WHERE project = ? AND run_id IN ("
+            " SELECT run_id FROM test_results WHERE project = ?"
+            " GROUP BY run_id ORDER BY MAX(id) DESC LIMIT -1 OFFSET ?)",
+            [(project, project, limit) for project in {row["project"] for row in rows}],
         )
     counts = defaultdict(int)
     for row in rows:

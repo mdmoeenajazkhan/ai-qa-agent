@@ -116,6 +116,11 @@ offline engine instead of erroring.
   `POST /api/analytics/ingest`; per-test flakiness scores with
   quarantine recommendations, failure clusters by category, and
   pass-rate trends (`FEATURE_ANALYTICS`, on by default).
+  By default, each Playwright project keeps its latest 100 reports.
+  Set `QA_AGENT_ANALYTICS_MAX_RUNS` to a positive integer to change the
+  limit. Each upload permanently prunes older results for the projects
+  in that report. Back up the SQLite database before upgrading if you
+  need the full history. See [retention details](docs/adr/0022-analytics-retention.md).
   Sample: `examples/sample_playwright_report.json`, ADR-0013
 - **Accessibility / visual / k6 skills** — WCAG 2.1 AA axe-core spec
   (`@a11y`, `FEATURE_ACCESSIBILITY`), Playwright screenshot visual
