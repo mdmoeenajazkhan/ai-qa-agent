@@ -92,6 +92,16 @@ offline engine instead of erroring.
 - Search, filter by type/priority/execution status, remove cases
 - Export to CSV (for TestRail/Zephyr/Excel import), Markdown or JSON —
   all include Sources, Actual Result, Status, Bug ID, Executed By/At
+- In a saved run, **Export editable titles CSV** creates a separate round-trip
+  file. Edit only the Title column, save as UTF-8 CSV, and choose **Import
+  edited titles CSV** on the same run. The original reporting CSV remains
+  unchanged and cannot be imported. The importer reports physical line
+  numbers for skipped rows, never creates new cases, and rejects stale
+  versions rather than replacing newer titles. Formula-like titles may
+  have a leading apostrophe in the file to keep them as text. To preserve a
+  literal leading apostrophe in raw CSV, enter two; keep the header, row
+  identifiers and versions unchanged.
+
 - **Persistence + review workflow** — projects, runs and cases auto-save
   to SQLite (`FEATURE_PERSISTENCE`, on by default); history panel in both
   UIs, edit/approve/reject cases with reviewer and version tracking

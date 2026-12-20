@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -238,6 +238,17 @@ export default function App() {
   const [integrationSettings, setIntegrationSettings] = useState(null);
   const [integrationDrafts, setIntegrationDrafts] = useState({});
   const [integrationResults, setIntegrationResults] = useState({});
+
+  const csvPicker = useRef(null);
+  const csvTarget = useRef(null);
+  const csvInFlight = useRef(false);
+  const csvView = useRef(null);
+  const [csvBusy, setCsvBusy] = useState(false);
+  const [csvStatus, setCsvStatus] = useState('');
+  const csvReady = Boolean(current.run_id && !dirty && editingId === null);
+  useLayoutEffect(() => {
+    csvView.current = {current, ready: csvReady};
+  }, [current, csvReady]);
 
   function markDirty(reason) {
     setDirtyReasons((reasons) => (reasons.includes(reason)
@@ -1000,6 +1011,57 @@ export default function App() {
       await response.text(), 'text/plain');
   }
 
+  async function editableCsv(file, target) {
+    if (!target || csvInFlight.current || csvView.current?.current !== target
+        || !csvView.current.ready) return;
+    if (file && file.size > 256000) {
+      setCsvStatus('This CSV exceeds the 256 KB size limit.');
+      return;
+    }
+    csvInFlight.current = true;
+    setCsvBusy(true);
+    setCsvStatus(file ? 'Importing titles…' : 'Preparing editable CSV…');
+    const url = `/api/runs/${target.run_id}/editable-csv`;
+    let imported = false;
+    try {
+      const response = await apiFetch(url, file ? {
+        method: 'POST', headers: {'Content-Type': 'text/csv'}, body: file,
+      } : {});
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(typeof error.detail === 'string' ? error.detail : `Request failed (${response.status}).`);
+      }
+      if (!file) {
+        download(`run-${target.run_id}-editable-titles.csv`, await response.text(), 'text/csv');
+        setCsvStatus('Edit the Title column only, then import the CSV into this saved run.');
+        return;
+      }
+      imported = true;
+      const {rows} = await response.json();
+      const count = rows.filter((row) => row.status === 'updated').length;
+      const errors = rows.filter((row) => !['updated', 'unchanged'].includes(row.status));
+      const summary = `Updated ${count} title(s).` + errors.map((row) => ` Line ${row.line}: ${row.status}.`).join('');
+      if (count) {
+        const saved = await apiFetch(`/api/runs/${target.run_id}`);
+        if (!saved.ok) throw new Error('Could not refresh the saved run.');
+        const run = await saved.json();
+        if (csvView.current?.current !== target || !csvView.current.ready) {
+          setCsvStatus(summary + ' Your current edits were kept. Reload the saved run when ready.');
+          return;
+        }
+        remember({...target, test_cases: run.test_cases, execution_summary: run.execution_summary});
+      }
+      setCsvStatus(summary);
+    } catch (error) {
+      setCsvStatus(imported
+        ? `Import was accepted; reload the saved run. ${error.message}`
+        : `CSV request failed: ${error.message}`);
+    } finally {
+      csvInFlight.current = false;
+      setCsvBusy(false);
+    }
+  }
+
   async function pushCases(integration) {
     if (!current.test_cases.length) {
       setStatus('Generate test cases before pushing.');
@@ -1153,6 +1215,7 @@ export default function App() {
 
   const resultsSection = (
     <VStack gap={4}>
+      {csvStatus && <Text role="status">{csvStatus}</Text>}
       <HStack hAlign="between" vAlign="center" wrap="wrap" gap={3}>
         <HStack gap={2} vAlign="center" wrap="wrap">
           <Heading level={2}>Test cases</Heading>
@@ -1171,6 +1234,20 @@ export default function App() {
           )}
           <Button label="Export CSV" variant="secondary" size="sm"
             onClick={() => exportCases('csv')} />
+          {current.run_id && <>
+            <Button label="Export editable titles CSV" variant="secondary" size="sm"
+              isDisabled={!csvReady || csvBusy} onClick={() => editableCsv(null, current)} />
+            <Button label="Import edited titles CSV" variant="secondary" size="sm"
+              isDisabled={!csvReady || csvBusy} onClick={() => {
+                csvTarget.current = current;
+                csvPicker.current?.click();
+              }} />
+            <input ref={csvPicker} type="file" accept=".csv,text/csv" hidden onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              if (file) void editableCsv(file, csvTarget.current);
+            }} />
+          </>}
           <Button label="Export Markdown" variant="secondary" size="sm"
             onClick={() => exportCases('markdown')} />
           <Button label="Export JSON" variant="secondary" size="sm"

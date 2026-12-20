@@ -12,6 +12,18 @@ let attachedSources = [];
 let dirtyReasons = [];
 let pendingView = null;
 let editingId = null;
+let csvTarget = null;
+let csvInFlight = false;
+function csvReady() { return Boolean(current.run_id && !isDirty() && editingId === null); }
+function setCsvStatus(message) { $("editableCsvStatus").textContent = message; }
+function download(filename, content, type) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([content], {type}));
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
 let featuresLocked = false;
 let integrationSettingsData = null;
 let integrationDrafts = {};
@@ -28,6 +40,10 @@ function clearDirty(reason) {
 }
 function isDirty() { return dirtyReasons.length > 0; }
 function updateDirtyUI() {
+  for (const id of ["exportEditableCsv", "importEditableCsv"]) {
+    $(id).hidden = !current.run_id;
+    $(id).disabled = !csvReady() || csvInFlight;
+  }
   $("dirtyBadge").hidden = !isDirty();
   $("saveDraftBtn").hidden = !current.test_cases.length;
   $("saveDraftBtn").disabled = !isDirty();
@@ -668,6 +684,58 @@ async function exportCases(format) {
   link.download = `${(current.feature || "test-cases").toLowerCase().replace(/[^a-z0-9]+/g, "-")}.${extension}`;
   link.click();
   URL.revokeObjectURL(link.href);
+}
+
+async function editableCsv(file, target) {
+  if (!target || csvInFlight || current !== target || !csvReady()) return;
+  if (file && file.size > 256000) {
+    setCsvStatus('This CSV exceeds the 256 KB size limit.');
+    return;
+  }
+  csvInFlight = true;
+  updateDirtyUI();
+  setCsvStatus(file ? 'Importing titles…' : 'Preparing editable CSV…');
+  const url = `/api/runs/${target.run_id}/editable-csv`;
+  let imported = false;
+  try {
+    const response = await apiFetch(url, file ? {
+      method: 'POST', headers: {'Content-Type': 'text/csv'}, body: file,
+    } : {});
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(typeof error.detail === 'string' ? error.detail : `Request failed (${response.status}).`);
+    }
+    if (!file) {
+      download(`run-${target.run_id}-editable-titles.csv`, await response.text(), 'text/csv');
+      setCsvStatus('Edit the Title column only, then import the CSV into this saved run.');
+      return;
+    }
+    imported = true;
+    const {rows} = await response.json();
+    const count = rows.filter((row) => row.status === 'updated').length;
+    const errors = rows.filter((row) => !['updated', 'unchanged'].includes(row.status));
+    const summary = `Updated ${count} title(s).` + errors.map((row) => ` Line ${row.line}: ${row.status}.`).join('');
+    if (count) {
+      const saved = await apiFetch(`/api/runs/${target.run_id}`);
+      if (!saved.ok) throw new Error('Could not refresh the saved run.');
+      const run = await saved.json();
+      if (current !== target || !csvReady()) {
+        setCsvStatus(summary + ' Your current edits were kept. Reload the saved run when ready.');
+        return;
+      }
+      current = {...target, test_cases: run.test_cases, execution_summary: run.execution_summary};
+      rememberCurrent();
+      render();
+    }
+    setCsvStatus(summary);
+  } catch (error) {
+    setCsvStatus(imported
+      ? `Import was accepted; reload the saved run. ${error.message}`
+      : `CSV request failed: ${error.message}`);
+  } finally {
+    csvInFlight = false;
+    updateDirtyUI();
+  }
 }
 
 async function pushCases(integration) {
@@ -1509,3 +1577,14 @@ document.querySelectorAll("[data-nav]").forEach((button) => {
   button.addEventListener("click", () => requestView(button.dataset.nav));
 });
 applyFeatureVisibility();
+
+$("exportEditableCsv").addEventListener("click", () => editableCsv(null, current));
+$("importEditableCsv").addEventListener("click", () => {
+  csvTarget = current;
+  $("editableCsvFile").click();
+});
+$("editableCsvFile").addEventListener("change", (event) => {
+  const file = event.currentTarget.files?.[0];
+  event.currentTarget.value = "";
+  if (file) void editableCsv(file, csvTarget);
+});
