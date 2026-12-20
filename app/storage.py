@@ -26,6 +26,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 PROJECT_ROOT = Path(__file__).parent.parent
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "ai_qa_agent.db"
@@ -400,6 +401,43 @@ def get_run(run_id: int) -> dict | None:
             "SELECT * FROM test_cases WHERE run_id = ? ORDER BY id", (run_id,)
         ).fetchall()
     return _run_dict(row, cases=[_case_dict(case) for case in case_rows])
+
+
+def csv_run_scope(run_id: int) -> str | None:
+    """Distinguish unrelated installations with the same numeric run IDs."""
+    with _connect() as connection:
+        if connection.execute("SELECT 1 FROM runs WHERE id = ?", (run_id,)).fetchone() is None:
+            return None
+        key = "editable_csv_database_id"
+        connection.execute(
+            "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+            (key, uuid4().hex, _now()),
+        )
+        row = connection.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return f"{row['value']}:{run_id}"
+
+
+def update_csv_titles(run_id: int, candidates: list[tuple[int, int, int, str]]) -> dict[int, str]:
+    outcomes = {}
+    with _connect() as connection:
+        for line, case_id, version, title in candidates:
+            changed = connection.execute(
+                "UPDATE test_cases SET title=?, version=version+1, updated_at=? "
+                "WHERE id=? AND run_id=? AND version=? AND title<>?",
+                (title, _now(), case_id, run_id, version, title),
+            ).rowcount
+            if changed:
+                outcomes[line] = "updated"
+            else:
+                row = connection.execute(
+                    "SELECT title, version FROM test_cases WHERE id=? AND run_id=?",
+                    (case_id, run_id),
+                ).fetchone()
+                outcomes[line] = (
+                    "unchanged" if row and (row["title"], row["version"]) == (title, version)
+                    else "conflict"
+                )
+    return outcomes
 
 
 def list_project_cases(project_id: int, limit: int = 500) -> list[dict]:

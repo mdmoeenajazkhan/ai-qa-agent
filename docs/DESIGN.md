@@ -121,7 +121,8 @@ REST, JSON, versioned by the app version; interactive docs at `/docs`.
 | `GET /api/features`, `POST /api/features/{name}` | Feature toggles |
 | `GET /api/integrations` | Toggle + configured status (no secrets) |
 | `POST /api/integrations/{jira,azure-devops,slack,figma}/…` | Integration actions |
-| `POST /api/export` | CSV / Markdown / JSON export |
+| `POST /api/export` | CSV / Markdown / JSON reporting export |
+| `GET/POST /api/runs/{run_id}/editable-csv` | Export or re-import titles in a saved run ([ADR-0022](adr/0022-editable-run-csv.md)) |
 
 Error conventions: `401` missing/invalid API key (auth on), `403`
 integration disabled or toggles locked in production mode, `429` rate

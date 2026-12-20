@@ -12,12 +12,13 @@ import io
 import re
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
+from starlette.concurrency import run_in_threadpool
 
-from . import analytics, hardening, integration_settings, storage
+from . import analytics, case_csv, hardening, integration_settings, storage
 from .agent import QAAgent, list_skills
 from .duplicates import DEFAULT_THRESHOLD, find_duplicates
 from .features import (
@@ -1200,6 +1201,45 @@ def get_run(run_id: int) -> dict:
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found.")
     return {**run, "execution_summary": execution_summary(run["test_cases"])}
+
+
+@app.get("/api/runs/{run_id}/editable-csv")
+def export_editable_run_csv(run_id: int) -> PlainTextResponse:
+    _require_persistence()
+    run = storage.get_run(run_id)
+    scope = storage.csv_run_scope(run_id) if run else None
+    if scope is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    try:
+        content = case_csv.render(scope, run["test_cases"])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return PlainTextResponse(content, media_type="text/csv", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/runs/{run_id}/editable-csv")
+async def import_editable_run_csv(run_id: int, request: Request) -> dict:
+    _require_persistence()
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "text/csv":
+        raise HTTPException(status_code=415, detail="Upload a text/csv file.")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > case_csv.MAX_BYTES:
+            raise HTTPException(status_code=413, detail="This CSV exceeds the size limit.")
+        body.extend(chunk)
+    return await run_in_threadpool(_apply_editable_run_csv, run_id, bytes(body))
+
+
+def _apply_editable_run_csv(run_id: int, content: bytes) -> dict:
+    scope = storage.csv_run_scope(run_id)
+    if scope is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    try:
+        candidates, outcomes = case_csv.parse(scope, content)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    outcomes.update(storage.update_csv_titles(run_id, candidates))
+    return {"rows": [{"line": line, "status": outcomes[line]} for line in sorted(outcomes)]}
 
 
 @app.patch("/api/cases/{case_id}")

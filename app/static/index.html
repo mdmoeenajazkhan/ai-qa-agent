@@ -140,6 +140,9 @@
         <div class="actions">
           <button id="saveDraftBtn" data-testid="save-draft-btn" class="primary" type="button" hidden>Save draft</button>
           <button data-export="csv" type="button">Export CSV</button>
+          <button id="exportEditableCsv" type="button" hidden>Export editable titles CSV</button>
+          <button id="importEditableCsv" type="button" hidden>Import edited titles CSV</button>
+          <input id="editableCsvFile" type="file" accept=".csv,text/csv" hidden>
           <button data-export="markdown" type="button">Export Markdown</button>
           <button data-export="json" type="button">Export JSON</button>
           <button data-push="testrail" data-testid="push-testrail" type="button" hidden>Push to TestRail</button>
@@ -149,6 +152,7 @@
         </div>
       </div>
 
+      <p id="editableCsvStatus" class="status" role="status"></p>
       <div id="summary" data-testid="summary" class="summary">Generate test cases to see coverage, risks and gaps here.</div>
       <div id="agentPanel" data-testid="agent-panel" class="agent-panel" hidden></div>
 
